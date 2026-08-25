@@ -9,35 +9,34 @@ function App() {
   const [error, setError] = useState('');
 
   const analyzeSymptoms = async () => {
-    const trimmed = symptoms.trim();
-    if (!trimmed) {
-      setError('Describe your symptoms before starting the analysis.');
-      return;
-    }
+    const text = symptoms.trim();
+    if (!text) return;
 
     setLoading(true);
     setResponse('');
     setApiUsed('');
     setError('');
 
-    const prompt = `As a medical information assistant, provide educational guidance for these symptoms:\n\nSymptoms: ${trimmed}\n\nFormat your response with exactly these sections:\n🔍 LIKELY CONDITIONS:\n• Condition 1: brief explanation\n• Condition 2: brief explanation\n• Condition 3: brief explanation\n\n⚡ RECOMMENDED ACTIONS:\n• Action 1\n• Action 2\n• Action 3\n\n🚨 SEEK IMMEDIATE CARE IF:\n• Warning sign 1\n• Warning sign 2\n\nKeep it under 300 words. Do not claim a diagnosis. Make clear that this is educational information only.`;
+    const prompt = `You are a medical information assistant. Provide educational, non-diagnostic information about these symptoms: ${text}
+
+Use exactly these sections:
+LIKELY CONDITIONS:
+- Give up to 3 possibilities with brief context. Do not claim certainty.
+
+RECOMMENDED ACTIONS:
+- Give safe, general next steps.
+
+SEEK IMMEDIATE CARE IF:
+- List important emergency warning signs.
+
+Keep the response under 300 words. Clearly state that this is not a diagnosis.`;
 
     try {
-      const geminiResponse = await callGeminiAPI(prompt);
-      setResponse(geminiResponse);
+      const result = await callGeminiAPI(prompt);
+      setResponse(result);
       setApiUsed('Google Gemini');
-      return;
     } catch (geminiError) {
-      console.warn('Gemini unavailable:', geminiError.message);
-    }
-
-    try {
-      const hfResponse = await callHuggingFaceAPI(prompt);
-      setResponse(hfResponse);
-      setApiUsed('Hugging Face');
-    } catch (hfError) {
-      console.error('AI services unavailable:', hfError);
-      setError('The analysis service is currently unavailable. Please try again later.');
+      setError('The AI service is currently unavailable. Please try again later.');
     } finally {
       setLoading(false);
     }
@@ -45,63 +44,49 @@ function App() {
 
   const callGeminiAPI = async (prompt) => {
     const apiKey = process.env.REACT_APP_GEMINI_API_KEY;
-    if (!apiKey) throw new Error('Gemini key missing');
+    if (!apiKey) throw new Error('Gemini API key is not configured.');
 
-    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-goog-api-key': apiKey },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
-    });
+    const result = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+      }
+    );
 
-    if (!response.ok) throw new Error(`Gemini request failed: ${response.status}`);
-    const data = await response.json();
+    if (!result.ok) throw new Error('Gemini request failed.');
+
+    const data = await result.json();
     const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) throw new Error('Empty Gemini response');
+    if (!text) throw new Error('Gemini returned no usable response.');
     return text;
   };
 
-  const callHuggingFaceAPI = async (prompt) => {
-    const apiKey = process.env.REACT_APP_HUGGINGFACE_API_KEY;
-    if (!apiKey) throw new Error('Hugging Face key missing');
+  const formatResponse = (text) =>
+    text.split(/(?=LIKELY CONDITIONS:|RECOMMENDED ACTIONS:|SEEK IMMEDIATE CARE IF:)/i)
+      .filter(Boolean)
+      .map((section, index) => {
+        const lines = section.split('\n').map((line) => line.trim()).filter(Boolean);
+        const title = lines[0]?.replace(/:$/, '') || 'Analysis';
+        const items = lines.slice(1);
+        return (
+          <article className="response-section-item" key={`${title}-${index}`}>
+            <h4 className="section-title">{title}</h4>
+            <ul className="section-content">
+              {items.map((line, itemIndex) => (
+                <li className="bullet-point" key={`${itemIndex}-${line}`}>{line.replace(/^[-•]\s*/, '')}</li>
+              ))}
+            </ul>
+          </article>
+        );
+      });
 
-    const response = await fetch('https://api-inference.huggingface.co/models/microsoft/BioGPT-Large', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        inputs: prompt,
-        parameters: { max_new_tokens: 300, temperature: 0.5, do_sample: true, return_full_text: false }
-      })
-    });
-
-    if (!response.ok) throw new Error(`Hugging Face request failed: ${response.status}`);
-    const data = await response.json();
-    const generated = data?.[0]?.generated_text;
-    if (!generated) throw new Error('Empty Hugging Face response');
-    return generated;
-  };
-
-  const formatResponse = (text) => {
-    const sections = text.split(/(?=🔍|⚡|🚨)/).filter(Boolean);
-    return sections.map((section, index) => {
-      const lines = section.split('\n').map((line) => line.trim()).filter(Boolean);
-      const title = lines[0];
-      const content = lines.slice(1);
-      return (
-        <article key={`${title}-${index}`} className="response-section-item">
-          <h4 className="section-title">{title}</h4>
-          <ul className="section-content">
-            {content.map((line, lineIndex) => (
-              <li key={lineIndex} className="bullet-point">
-                {line.replace(/^•\s*/, '')}
-              </li>
-            ))}
-          </ul>
-        </article>
-      );
-    });
+  const handleKeyDown = (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') analyzeSymptoms();
   };
 
   return (
@@ -109,79 +94,48 @@ function App() {
       <div className="shell">
         <header className="hero">
           <div>
-            <span className="eyebrow">AI HEALTH INSIGHT</span>
-            <h1>Understand your symptoms.<br /><span>Start with clarity.</span></h1>
-            <p>Describe what you are experiencing and receive concise, educational guidance in a calm, easy-to-scan interface.</p>
+            <span className="eyebrow">HEALTH INFORMATION</span>
+            <h1>Understand your<br />symptoms better.</h1>
+            <p>Describe what you are experiencing and get concise, educational AI insights to help you decide what to discuss with a healthcare professional.</p>
           </div>
-          <div className="status"><span className="status-dot" /> AI assistant</div>
+          <span className="status"><span className="status-dot" /> AI READY</span>
         </header>
 
         <main className="layout">
-          <section className="card glass input-wrap">
+          <section className="card glass input-card">
             <div className="section-head">
-              <div className="icon">✦</div>
-              <div>
-                <span className="eyebrow">SYMPTOM INPUT</span>
-                <h2>Tell us what you feel</h2>
-                <p>Keep it simple: duration, intensity and key symptoms help.</p>
-              </div>
+              <div className="icon">⌁</div>
+              <div><span className="eyebrow">SYMPTOM CHECK</span><h2>What are you feeling?</h2><p>Be as specific as you can.</p></div>
             </div>
-
-            <label htmlFor="symptoms">Your symptoms</label>
-            <textarea
-              id="symptoms"
-              value={symptoms}
-              onChange={(e) => setSymptoms(e.target.value)}
-              placeholder="Example: headache, mild fever and fatigue for two days..."
-              maxLength={1000}
-            />
-            <div className="meta"><span>Educational guidance only</span><span>{symptoms.length}/1000</span></div>
-
-            <button className="analyze-btn" onClick={analyzeSymptoms} disabled={loading || !symptoms.trim()}>
-              {loading ? 'Analyzing…' : 'Analyze symptoms'}
-            </button>
-            <p className="hint">Tip: Ctrl + Enter is supported.</p>
+            <div className="input-wrap">
+              <label htmlFor="symptoms">Your symptoms</label>
+              <textarea id="symptoms" value={symptoms} maxLength={1000} onChange={(e) => setSymptoms(e.target.value)} onKeyDown={handleKeyDown} placeholder="Example: headache and fatigue for two days..." />
+              <div className="meta"><span>Ctrl / ⌘ + Enter to analyze</span><span>{symptoms.length}/1000</span></div>
+              <button className="analyze-btn" onClick={analyzeSymptoms} disabled={loading || !symptoms.trim()}>{loading ? 'Analyzing…' : 'Analyze symptoms  →'}</button>
+              <p className="hint">Educational information only · Not a medical diagnosis</p>
+            </div>
           </section>
 
           <section className="card glass result-card">
-            {loading ? (
-              <div className="loading">
-                <div className="spinner" />
-                <p>Reviewing your symptoms…</p>
-              </div>
-            ) : error ? (
-              <div className="error">
-                <strong>Unable to analyze right now</strong>
-                <p>{error}</p>
-                <button onClick={() => setError('')}>Try again</button>
-              </div>
-            ) : response ? (
-              <>
-                <div className="section-head">
-                  <div className="icon">◌</div>
-                  <div>
-                    <span className="eyebrow">ANALYSIS</span>
-                    <h2>What the AI suggests</h2>
-                    <p>Generated as educational information, not a diagnosis.</p>
-                  </div>
-                </div>
-                <div className="api-badge">Powered by {apiUsed}</div>
-                <div className="response">{formatResponse(response)}</div>
-              </>
-            ) : (
-              <div className="empty">
-                <div>
-                  <div className="emoji">◌</div>
-                  <h3>Your analysis appears here</h3>
-                  <p>Enter a symptom description on the left. We’ll turn it into a concise set of possible considerations, practical next steps and red flags.</p>
-                </div>
-              </div>
+            <div className="section-head">
+              <div className="icon">✦</div>
+              <div><span className="eyebrow">AI INSIGHTS</span><h2>Your analysis</h2><p>{apiUsed ? `Generated with ${apiUsed}` : 'Your results will appear here.'}</p></div>
+            </div>
+
+            {loading && <div className="loading"><div><div className="spinner" /><p>Reviewing the information you provided…</p></div></div>}
+
+            {!loading && error && <div className="error"><strong>Unable to analyze right now</strong><p>{error}</p></div>}
+
+            {!loading && !error && !response && (
+              <div className="empty"><div><div className="emoji">◌</div><h3>Ready when you are</h3><p>Enter your symptoms on the left. We’ll organize the response into clear sections so it is easier to understand.</p></div></div>
             )}
+
+            {!loading && response && <div className="response">{formatResponse(response)}</div>}
           </section>
         </main>
 
         <footer className="disclaimer">
-          ⚠️ <strong>Medical disclaimer:</strong> This tool is for educational information only and is not a substitute for professional medical advice, diagnosis or treatment. Seek qualified medical care for urgent or persistent symptoms.
+          <strong>Important:</strong> This tool provides general educational information and is not a substitute for professional medical advice, diagnosis, or treatment. For urgent or severe symptoms, seek appropriate medical care.
         </footer>
       </div>
     </div>
